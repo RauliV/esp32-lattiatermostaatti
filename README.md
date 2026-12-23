@@ -97,5 +97,7 @@ Laite on harrasteprojekti, jota ei ole testattu eikä hyväksytty sähkölaittee
 
 ## Lisenssit
 
+Projektin oma koodi, mallit, kaaviot ja ohjeet: [MIT](LICENSE). Poikkeukset:
+
 - `firmware/komponentit/graphical_display_menu` pohjautuu ESPHomeen: C++-koodi GPLv3, Python-koodi MIT ([lisenssi](firmware/komponentit/LICENSE-ESPHome)).
 - `helvB10.bdf` ja `helvB12.bdf`: Adobe Systems ja Digital Equipment Corporation, lupateksti tiedostojen alussa.
