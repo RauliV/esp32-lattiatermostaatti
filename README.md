@@ -4,6 +4,12 @@ Itse rakennettu termostaatti sähköiselle lattialämmitykselle: ESP32, ESPHome,
 
 *DIY floor-heating thermostat built on an ESP32 with ESPHome: OLED menu, hand-wired perfboard, parametric 3D-printed enclosure and a smart-meter (HAN/P1) reader in the same device. The control loop runs on the ESP32, so heating keeps working without Wi-Fi or Home Assistant. Documentation is in Finnish.*
 
+| Käytössä eteisessä | Säätö ja valikko |
+|---|---|
+| <img src="kuvat/38_valmis_seinalla.jpg" width="300" alt="Valmis termostaatti seinällä"> | <img src="kuvat/kaytto.webp" width="440" alt="Tavoitteen säätö ja valikon selaus napeilla"> |
+
+Sama tarkempana: [video, 28 s, ei ääntä](kuvat/kaytto.mp4). Nappi herättää näytön lepotilasta, tavoite nousee 26,0 → 26,5 °C, rele kytkeytyy ja punainen LED kirkastuu.
+
 | Kotelo ja kansi | Avattu pohja |
 |---|---|
 | ![Kotelon malli edestä](kuvat/kotelo_v2_kansi_paikallaan.png) | ![Kotelon pohja, reikälevy ja rele](kuvat/kotelo_v2_pohja.png) |

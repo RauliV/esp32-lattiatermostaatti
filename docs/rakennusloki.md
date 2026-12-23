@@ -68,6 +68,14 @@ HAN-johtoa varten avattiin vanha puhelinhaaroitin ja selvitettiin sen kontaktien
 
 <img src="../kuvat/30_puhelinhaaroitin.jpg" width="32%" alt="Avattu puhelinhaaroitin"> <img src="../kuvat/31_haaroittimen_liitin.jpg" width="32%" alt="Haaroittimen liitin"> <img src="../kuvat/32_liittimen_kontaktit.jpg" width="32%" alt="Liittimen kontaktit">
 
+## Kotelointi
+
+<img src="../kuvat/37_kannen_johdotus.jpg" width="32%" alt="Kannen ja pääkortin väliset johdot"> <img src="../kuvat/36_kansi_ja_pohja.jpg" width="32%" alt="Kansi ja pohja vierekkäin"> <img src="../kuvat/35_kotelon_sisus.jpg" width="32%" alt="Rele ja pääkortti eri lokeroissa">
+
+Näyttö ja nappipaneeli ovat kannessa, ja irrotettavat johdot yhdistävät ne pääkorttiin. Väliseinä erottaa releen kuormapuolen elektroniikasta, ja kuormajohdoissa on nippuside vedonpoistona.
+
+<img src="../kuvat/34_usb_kaapeli.jpg" width="48%" alt="USB-C-kaapeli suurennetussa aukossa">
+
 ## 22.12. Käyttöönotto
 
 Laite asennettiin eteiseen, jonka vanha termostaatti oli myös rikki. Ensimmäinen kuormakoe onnistui, ja viiden minuutin vähimmäiskäyntiaika toimi.
@@ -81,3 +89,7 @@ HAN-lukija oli aluksi mykkä. Kun mittarin Data Request -nastaan tuotiin 5 V, sa
 - Lepotilan vaihtoehdot ovat Himmeä, Sammuu ja Päällä.
 
 ![Näytön näkymät](../kuvat/nayton_nakymat.png)
+
+<img src="../kuvat/38_valmis_seinalla.jpg" width="48%" alt="Valmis termostaatti seinällä">
+
+Video laitteen käytöstä: [kaytto.mp4](../kuvat/kaytto.mp4)
