@@ -1,0 +1,10 @@
+# salaisuudet ja käännöstulokset
+secrets.yaml
+.esphome/
+__pycache__/
+# lisensoitu fontti, kopioi itse
+firmware/fontit/Arial*.ttf
+# generaattorin esikatselutiedostot
+_haamu*.stl
+*_koepala.stl
+.DS_Store

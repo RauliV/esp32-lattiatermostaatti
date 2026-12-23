@@ -1,0 +1,227 @@
+# ESP32-lattiatermostaatti, kokeiluversio (16.12.2026)
+# Kytkentä:
+#   GPIO25 -> punaisen relemoduulin IN1 (jumpperi High), VIN -> DC+, GND -> DC-
+#   3V3 -> NTC (Ensto 47 kOhm / 25 C) -> GPIO34 -> 47 kOhm -> GND, 100 nF GPIO34-GND
+# Termostaattilogiikka ajetaan ESP32:ssa. Home Assistant vain muuttaa asetusarvoa ja tilaa,
+# joten yhteyskatkos ei jätä lämmitystä päälle eikä pois.
+# Salaisuudet tiedostossa secrets.yaml (ei versionhallintaan).
+
+substitutions:
+  nimi: lattiatermostaatti-mh
+  ystavallinen_nimi: Makuuhuoneen lattia
+  lattia_max: "27.0"     # asetusarvon yläraja (C)
+  ylilampo: "28.5"       # kova raja: rele pois ja termostaatti OFF-tilaan
+  anturi_r_max: "200000" # yli tämän = anturin katkos (~ -20 C)
+  anturi_r_min: "5000"   # alle tämän = oikosulku (~ +75 C)
+
+esphome:
+  name: ${nimi}
+  friendly_name: ${ystavallinen_nimi}
+  on_boot:
+    priority: 600
+    then:
+      - switch.turn_off: rele
+
+esp32:
+  board: esp32dev
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_avain
+  reboot_timeout: 0s       # ei uudelleenkäynnistystä, vaikka HA ei olisi yhteydessä
+
+ota:
+  - platform: esphome      # salaus: käyttää api-avainta
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_salasana
+  reboot_timeout: 0s       # termostaatti jatkaa paikallisesti ilman Wi-Fiä
+  ap:
+    ssid: "Lattiatermostaatti varayhteys"
+    password: !secret ap_salasana
+
+captive_portal:
+
+status_led:
+  pin: GPIO2
+
+# ---------- Anturi ----------
+sensor:
+  - platform: adc
+    id: anturin_jannite
+    pin: GPIO34
+    attenuation: 12db
+    # 33 ms ≈ 30,3 Hz: ei verkkotaajuuden monikerta → 50 Hz:n häiriö ei laskostu hitaaksi aalloksi,
+    # vaan ~10,6 Hz:ksi, jonka 30 näytteen (≈1 s) keskiarvo kumoaa. (17.12.2026: ennen 1 s → ±0,5 °C:n aalto)
+    update_interval: 33ms
+    internal: true
+    filters:
+      - sliding_window_moving_average:
+          window_size: 30
+          send_every: 30
+      - median:
+          window_size: 7
+          send_every: 5
+          send_first_at: 5
+
+  - platform: resistance
+    id: anturin_vastus
+    name: "Anturin vastus"
+    sensor: anturin_jannite
+    configuration: UPSTREAM   # NTC 3,3 V:n puolella, 47 kOhm GND:n puolella
+    resistor: 47kOhm
+    reference_voltage: 3.3V
+    entity_category: diagnostic
+    accuracy_decimals: 0
+
+  - platform: ntc
+    id: lattian_lampo
+    name: "Lattian lämpötila"
+    sensor: anturin_vastus
+    calibration:              # Enston ECO10F-anturin taulukko
+      - 59kOhm -> 20°C
+      - 38kOhm -> 30°C
+      - 25kOhm -> 40°C
+    filters:
+      - filter_out: nan
+      - sliding_window_moving_average:
+          window_size: 3
+          send_every: 1
+
+  - platform: wifi_signal
+    name: "Wi-Fi-signaali"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    name: "Käynnissä"
+    entity_category: diagnostic
+
+# ---------- Turvarajat ----------
+binary_sensor:
+  - platform: template
+    id: anturivika
+    name: "Anturivika"
+    device_class: problem
+    trigger_on_initial_state: true   # vika jo käynnistyksessä laukaisee myös
+    lambda: |-
+      float r = id(anturin_vastus).state;
+      if (isnan(r)) return true;
+      return r > ${anturi_r_max} || r < ${anturi_r_min};
+    filters:
+      - delayed_on: 10s       # yksittäinen häiriö ei laukaise
+    on_press:
+      - switch.turn_off: rele
+      - climate.control:
+          id: termostaatti
+          mode: "OFF"
+      - logger.log:
+          level: ERROR
+          format: "Anturivika: rele pois, termostaatti OFF"
+
+  - platform: template
+    id: ylilampo
+    name: "Lattian ylilämpö"
+    device_class: heat
+    trigger_on_initial_state: true
+    lambda: |-
+      float t = id(lattian_lampo).state;
+      return !isnan(t) && t > ${ylilampo};
+    on_press:
+      - switch.turn_off: rele
+      - climate.control:
+          id: termostaatti
+          mode: "OFF"
+      - logger.log:
+          level: ERROR
+          format: "Ylilämpö: rele pois, termostaatti OFF"
+
+  - platform: template
+    name: "Lämmitys päällä"
+    device_class: heat
+    lambda: return id(rele).state;
+
+# ---------- Rele ----------
+switch:
+  - platform: gpio
+    id: rele
+    pin: GPIO25               # jumpperi High: HIGH = rele vetää
+    restore_mode: ALWAYS_OFF
+    internal: true            # ohjataan vain termostaatista
+
+# ---------- Termostaatti ----------
+climate:
+  - platform: thermostat
+    id: termostaatti
+    name: "Lattialämmitys"
+    sensor: lattian_lampo
+    min_heating_off_time: 300s
+    min_heating_run_time: 300s
+    min_idle_time: 60s
+    heat_deadband: 0.3
+    heat_overrun: 0.3
+    heat_action:
+      - if:
+          condition:
+            and:
+              - binary_sensor.is_off: anturivika
+              - binary_sensor.is_off: ylilampo
+          then:
+            - switch.turn_on: rele
+          else:
+            - switch.turn_off: rele
+    idle_action:
+      - switch.turn_off: rele
+    visual:
+      min_temperature: 15
+      max_temperature: ${lattia_max}
+      temperature_step: 0.5
+    default_preset: Koti
+    on_boot_restore_from: memory
+    preset:
+      - name: Koti
+        default_target_temperature_low: 22
+        mode: HEAT
+      - name: Ylijäämä          # Home Assistant valitsee, kun aurinkoylijäämää on
+        default_target_temperature_low: 26
+        mode: HEAT
+      - name: Poissa
+        default_target_temperature_low: 18
+        mode: HEAT
+
+interval:
+  # Varmistus triggerien lisäksi: vian aikana rele aina pois ja termostaatti OFF
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            or:
+              - binary_sensor.is_on: anturivika
+              - binary_sensor.is_on: ylilampo
+          then:
+            - if:
+                condition:
+                  switch.is_on: rele
+                then:
+                  - switch.turn_off: rele
+            - if:
+                condition:
+                  lambda: 'return id(termostaatti).mode != climate::CLIMATE_MODE_OFF;'
+                then:
+                  - climate.control:
+                      id: termostaatti
+                      mode: "OFF"
+  # Asetusarvo ei voi ylittää ylärajaa (myöskään HA:n kautta).
+  # 18.12.2026 korjattu: yhden asetusarvon termostaatti käyttää target_temperaturea, ei _low:ta.
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(termostaatti).target_temperature > ${lattia_max};'
+          then:
+            - climate.control:
+                id: termostaatti
+                target_temperature: ${lattia_max}

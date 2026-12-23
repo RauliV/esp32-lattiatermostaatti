@@ -1,0 +1,684 @@
+# ESP32-lattiatermostaatti v2: 1,3" OLED + valikko, 4 nappia, vihreä ja punainen LED, HAN-lukija (ESPHome)
+# Käytössä 22.12.2026 alkaen. Käännetty ESPHome 2026.12.0:lla.
+# Kytkentä (NodeMCU ESP-32S V1.1, 38 pinniä, rivien väli 22,86 mm):
+#   GPIO25 -> punaisen relemoduulin IN1 (jumpperi High), VIN -> DC+, GND -> DC-
+#   3V3 -> NTC (Ensto 47 kOhm / 25 C) -> GPIO34 -> 47 kOhm -> GND
+#     GPIO34-GND: 100 nF keraaminen + 10 uF elko rinnan (elkon - GND:hen) = 50 Hz:n häiriösuodatus raudassa
+#   OLED 1,3" 128x64 I2C (VDD GND SCK SDA): VDD -> 3V3, GND, SCK -> GPIO22, SDA -> GPIO21 (kaikki 3,3 V:ssa)
+#   Napit maahan, sisäiset ylösvedot: YLÖS GPIO32, ALAS GPIO33, OK GPIO27, TAKAISIN GPIO13
+#   LEDit: GPIO16 -> 1 kOhm -> vihreä -> GND, GPIO17 -> 1 kOhm -> punainen -> GND
+#   HAN (J6): GPIO23 = UART RX (inverted), 10 kOhm ylösveto 3V3:een; RJ12 5 = DATA (keltainen), 3 = GND (punainen), 2 = Data Request (musta) 5 V:iin releen DC+-ruuvista.
+#     Käytössä 22.12.2026 alkaen (uart + dsmr). Ilman Data Requestia mittari ei lähetä mitään.
+# Vältetyt pinnit: 0, 2, 5, 12, 15 (käynnistystilan määräävät), 6–11 (flash), 26 (varattu turvareleelle K2)
+# Termostaattilogiikka ajetaan ESP32:ssa. Home Assistant vain muuttaa asetusarvoa ja tilaa,
+# joten yhteyskatkos ei jätä lämmitystä päälle eikä pois.
+# Salaisuudet tiedostossa secrets.yaml (ei versionhallintaan).
+
+substitutions:
+  nimi: lattiatermostaatti-et
+  oled_malli: "SH1106 128x64"   # 21.12. SSD1306 testattu: sotkua, raidat ennallaan → 1,3" OLED. Jos kuva on 2 px sivussa tai sotkua → "SSD1306 128x64"
+  ystavallinen_nimi: Eteisen lattia
+  lattia_max: "27.0"     # asetusarvon yläraja (C)
+  ylilampo: "28.5"       # kova raja: rele pois ja termostaatti OFF-tilaan
+  anturi_r_max: "200000" # yli tämän = anturin katkos (~ -20 C)
+  anturi_r_min: "5000"   # alle tämän = oikosulku (~ +75 C)
+
+esphome:
+  name: ${nimi}
+  friendly_name: ${ystavallinen_nimi}
+  on_boot:
+    - priority: 600
+      then:
+        - switch.turn_off: rele
+    - priority: -100          # 21.12.: näytön sammutusajastin käyntiin myös käynnistyksessä (ennen vain napinpainalluksesta → näyttö jäi päälle)
+      then:
+        - script.execute: herata
+
+esp32:
+  board: esp32dev
+
+# 23.12.2026: oma versio valikon piirrosta (4 kokonaista riviä, arvo oikeassa reunassa).
+external_components:
+  - source: { type: local, path: komponentit }
+    components: [graphical_display_menu]
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_avain
+  reboot_timeout: 0s       # ei uudelleenkäynnistystä, vaikka HA ei olisi yhteydessä
+
+ota:
+  - platform: esphome      # salaus: käyttää api-avainta
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_salasana
+  reboot_timeout: 0s       # termostaatti jatkaa paikallisesti ilman Wi-Fiä
+  ap:
+    ssid: "Lattiatermostaatti varayhteys"
+    password: !secret ap_salasana
+
+captive_portal:
+
+status_led:
+  pin: GPIO2
+
+time:
+  - platform: homeassistant
+    id: aika
+
+# ---------- Näyttö ----------
+i2c:
+  sda: GPIO21
+  scl: GPIO22
+  frequency: 100kHz    # 21.12.: 400 kHz → OLEDin alarivit raidallisia (epäily: signaalin laatu kaapelissa); testi
+  scan: true
+
+font:
+  # Arial Bold ei ole mukana repossa (lisenssi). macOS: cp "/System/Library/Fonts/Supplemental/Arial Bold.ttf" fontit/
+  - file: fontit/Arial Bold.ttf
+    id: f_iso
+    size: 24
+    glyphs: " -.0123456789°C"
+  # 21.12.: pikselifontti (Adobe Helvetica Bold 10 pt @100 dpi = 14 px, u8g2:n BDF). Arial 11 px oli
+  # 1-bittisellä OLEDilla katkonainen ja vaikealukuinen. Rivikorkeus 16 px (ascent 13 + descent 3).
+  - file: fontit/helvB10.bdf
+    id: f_pieni
+    glyphs: " !%()*+,-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖäö°•_–"
+
+  # Lepotilan suurempi lukema ja kello
+  - file: fontit/Arial Bold.ttf
+    id: f_lepo
+    size: 34
+    glyphs: " -.0123456789°C"
+  - file: fontit/helvB12.bdf
+    id: f_lepo2
+    glyphs: " !:0123456789AIKVYailmnprtuäö"
+  # Nappien nimet alareunaan: itse piirretty 5x7-pikselifontti (fontit/tee_mini.py)
+  - file: fontit/mini7.bdf
+    id: f_mini
+    glyphs: " +,-05AEIJKLOPSUVYÖ"
+
+display:
+  - platform: ssd1306_i2c
+    id: oled
+    model: ${oled_malli}
+    address: 0x3C
+    contrast: 60%
+    rotation: 180°            # 21.12.: kuva oli ylösalaisin kotelon suunnassa (rele ylhäällä, USB alas)
+    update_interval: 500ms
+    pages:
+      - id: paasivu
+        lambda: |-
+          // Alareuna: nappien nimet samassa järjestyksessä kuin napit (TAKAISIN, ALAS, YLÖS, OK).
+          auto napit = [&](const char *a, const char *b, const char *c, const char *d, int xb, int xc) {
+            it.horizontal_line(0, 53, 128);
+            it.print(0, 55, id(f_mini), a);
+            it.print(xb, 55, id(f_mini), TextAlign::TOP_CENTER, b);
+            it.print(xc, 55, id(f_mini), TextAlign::TOP_CENTER, c);
+            it.print(128, 55, id(f_mini), TextAlign::TOP_RIGHT, d);
+          };
+          if (id(valikko).is_active()) {
+            display::Rect alue(0, 0, 128, 48);      // 3 kokonaista riviä
+            id(valikko).draw(&it, &alue);
+            const char *a = !id(valikko).muokkaa() && id(valikko).paavalikossa() ? "SULJE" : "PALAA";
+            if (id(valikko).muokkaa_lukua()) napit(a, "-", "+", "OK", 49, 84);
+            else napit(a, "ALAS", "YLÖS", "OK", 49, 84);
+            return;
+          }
+          napit("", "-0,5", "+0,5", "VALIKKO", 40, 72);
+          // 21.12.: asettelu pikselifontille (rivi 16 px, leveys 128 px). HA-/Wi-Fi-tila näkyy vihreästä LEDistä.
+          // ylärivi: tila vasemmalla, kello oikealla (kello piiloon pitkän vikatekstin ajaksi)
+          auto nyt = id(aika).now();
+          bool pitka = false;
+          if (id(anturivika).state) it.print(0, 0, id(f_pieni), "VIKA: anturi");
+          else if (id(ylilampo).state) { it.print(0, 0, id(f_pieni), "VIKA: ylilämpö"); pitka = true; }
+          else it.print(0, 0, id(f_pieni), id(rele).state ? "Lämmittää" : "Ei lämmitä");
+          if (!pitka && nyt.is_valid()) it.strftime(127, 0, id(f_pieni), TextAlign::TOP_RIGHT, "%H:%M", nyt);
+          // keskellä iso lattian lämpö
+          float t = id(lattian_lampo).state;
+          if (isnan(t) || id(anturivika).state) it.print(64, 11, id(f_iso), TextAlign::TOP_CENTER, "--.-°C");   // 21.12.: vian aikana ei näennäislukemaa (1 MΩ → -35 °C)
+          else it.printf(64, 11, id(f_iso), TextAlign::TOP_CENTER, "%.1f°C", t);
+          // alarivi: tavoite vasemmalla, esiasetus oikealla
+          auto *c = id(termostaatti);
+          if (c->mode == climate::CLIMATE_MODE_OFF) it.print(0, 36, id(f_pieni), "Tavoite: POIS");
+          else {
+            it.printf(0, 36, id(f_pieni), "Tav. %.1f°", c->target_temperature);
+            if (c->has_custom_preset())
+              it.print(127, 36, id(f_pieni), TextAlign::TOP_RIGHT, c->get_custom_preset().c_str());
+          }
+      # Lepotila "Himmeä": lattian lämpö ja kello. Paikka vaihtuu minuutin välein, ettei kuva pala OLEDiin kiinni.
+      - id: leposivu
+        lambda: |-
+          // Hidas edestakainen liike, 1 px minuutissa: sivusuunnassa ±4 px ja pystysuunnassa ±5 px keskeltä.
+          auto liike = [](uint32_t m, int r) { int k = m % (4 * r); return k < 2 * r ? k - r : 3 * r - k; };
+          uint32_t m = millis() / 60000 + 5;    // alkaa läheltä keskikohtaa
+          int x = 64 + liike(m, 4);
+          int y = 4 + liike(m, 5);
+          float t = id(lattian_lampo).state;
+          if (isnan(t) || id(anturivika).state) it.print(x, y, id(f_lepo), TextAlign::TOP_CENTER, "--.-°C");
+          else it.printf(x, y, id(f_lepo), TextAlign::TOP_CENTER, "%.1f°C", t);
+          auto nyt = id(aika).now();
+          if (id(anturivika).state) it.print(x, y + 35, id(f_lepo2), TextAlign::TOP_CENTER, "VIKA: anturi");
+          else if (id(ylilampo).state) it.print(x, y + 35, id(f_lepo2), TextAlign::TOP_CENTER, "Ylilämpö!");
+          else if (nyt.is_valid()) it.strftime(x, y + 35, id(f_lepo2), TextAlign::TOP_CENTER, "%H:%M", nyt);
+
+graphical_display_menu:
+  id: valikko                 # ei display-kohtaa: paasivu piirtää valikon ja nappien nimet itse
+  font: f_pieni
+  active: false
+  mode: rotary                # YLÖS/ALAS liikkuu ja muokkaa, OK valitsee/kuittaa, TAKAISIN poistuu muokkauksesta
+  items:
+    - type: number
+      text: "Tavoite °C"
+      number: tavoite
+      format: "%.1f"
+    - type: select
+      text: "Tila"
+      select: tila
+    - type: select
+      text: "Profiili"
+      select: esiasetus
+    - type: number
+      text: "LEDit %"
+      number: led_kirkkaus
+      format: "%.0f"
+    - type: number
+      text: "Näyttö %"
+      number: naytto_kirkkaus
+      format: "%.0f"
+    - type: number
+      text: "Valoaika s"
+      number: valo_aika
+      format: "%.0f"
+    - type: select
+      text: "Lepo"
+      select: lepotila
+    - type: menu
+      text: "Tiedot"
+      items:
+        - type: label
+          text: !lambda |-
+            char b[32]; snprintf(b, sizeof(b), "Anturi %.1f kohm", id(anturin_vastus).state / 1000.0f); return std::string(b);
+        - type: label
+          text: !lambda |-
+            char b[32]; snprintf(b, sizeof(b), "Wi-Fi %.0f dBm", id(wifi_signaali).state); return std::string(b);
+        - type: label
+          text: !lambda |-
+            if (!wifi::global_wifi_component->is_connected()) return std::string("IP -");
+            char b[network::IP_ADDRESS_BUFFER_SIZE];
+            return std::string(wifi::global_wifi_component->get_ip_addresses()[0].str_to(b));
+        - type: label
+          text: !lambda |-
+            char b[32]; snprintf(b, sizeof(b), "Käynti %.1f h", id(kaynnissa).state / 3600.0f); return std::string(b);
+        - type: back
+          text: "< Takaisin"
+    - type: command
+      text: "Sulje"
+      on_value:
+        - display_menu.hide: valikko
+
+# Kun nappeihin ei ole koskettu "Näyttö päällä" -aikaan, valikko suljetaan ja näyttö menee lepotilaan:
+#   Himmeä = leposivu himmeänä (kuva siirtyy minuutin välein), Sammuu = näyttö pois, Päällä = päänäkymä täydellä kirkkaudella.
+# Virralla ei ole merkitystä, mutta OLED kuluu ja liikkumaton kuva palaa siihen vähitellen kiinni.
+script:
+  - id: herata
+    mode: restart
+    then:
+      - lambda: |-
+          if (!id(naytto_paalla)) id(oled).show_page(id(paasivu));
+          id(naytto_paalla) = true;
+          id(oled).turn_on();
+          id(oled).set_contrast(id(naytto_kirkkaus).state / 100.0f);
+      - delay: !lambda 'return (uint32_t)(std::max(10.0f, id(valo_aika).state) * 1000);'
+      - display_menu.hide: valikko
+      - lambda: |-
+          auto tila = id(lepotila).current_option();
+          if (tila == "Päällä") return;
+          id(naytto_paalla) = false;
+          if (tila == "Sammuu") { id(oled).turn_off(); return; }
+          id(oled).set_contrast(id(lepo_kirkkaus).state / 100.0f);
+          id(oled).show_page(id(leposivu));
+
+# ---------- Valikon arvot ----------
+number:
+  - platform: template
+    id: tavoite
+    internal: true
+    min_value: 15
+    max_value: ${lattia_max}
+    step: 0.5
+    update_interval: 1s
+    lambda: return id(termostaatti).target_temperature;
+    set_action:
+      - climate.control:
+          id: termostaatti
+          target_temperature: !lambda return x;
+
+  - platform: template
+    id: led_kirkkaus
+    name: "LED-kirkkaus"
+    icon: mdi:led-on
+    entity_category: config
+    unit_of_measurement: "%"
+    min_value: 0
+    max_value: 100
+    step: 5
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    id: naytto_kirkkaus
+    name: "Näytön kirkkaus"
+    icon: mdi:brightness-6
+    entity_category: config
+    unit_of_measurement: "%"
+    min_value: 5
+    max_value: 100
+    step: 5
+    initial_value: 60
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: if (id(naytto_paalla)) id(oled).set_contrast(x / 100.0f);
+
+  - platform: template
+    id: lepo_kirkkaus
+    name: "Näytön kirkkaus levossa"
+    icon: mdi:brightness-4
+    entity_category: config
+    unit_of_measurement: "%"
+    min_value: 1
+    max_value: 60
+    step: 1
+    initial_value: 10
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: if (!id(naytto_paalla)) id(oled).set_contrast(x / 100.0f);
+
+  - platform: template
+    id: valo_aika
+    name: "Näyttö päällä"
+    icon: mdi:timer-outline
+    entity_category: config
+    unit_of_measurement: s
+    min_value: 10
+    max_value: 600
+    step: 10
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+
+select:
+  - platform: template
+    id: lepotila
+    name: "Näyttö levossa"
+    icon: mdi:sleep
+    entity_category: config
+    options: ["Himmeä", "Sammuu", "Päällä"]
+    initial_option: "Himmeä"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: herata
+
+  - platform: template
+    id: tila
+    internal: true
+    options: ["Pois", "Lämmitys"]
+    update_interval: 1s
+    lambda: |-
+      return std::string(id(termostaatti).mode == climate::CLIMATE_MODE_OFF ? "Pois" : "Lämmitys");
+    set_action:
+      - climate.control:
+          id: termostaatti
+          mode: !lambda 'return x == "Pois" ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;'
+
+  - platform: template
+    id: esiasetus
+    internal: true
+    options: ["Koti", "Ylijäämä", "Poissa"]
+    update_interval: 1s
+    lambda: |-
+      auto *c = id(termostaatti);
+      if (!c->has_custom_preset()) return {};
+      return std::string(c->get_custom_preset().c_str());
+    set_action:
+      - climate.control:
+          id: termostaatti
+          custom_preset: !lambda return x;
+
+# ---------- LEDit ----------
+output:
+  - platform: ledc
+    id: led_vih
+    pin: GPIO16
+    frequency: 1000Hz
+  - platform: ledc
+    id: led_pun
+    pin: GPIO17
+    frequency: 1000Hz
+
+# ---------- HAN-portti (Landis+Gyr E360, 115200 8N1, DSMR 5 -muotoinen sanoma, ei salausta) ----------
+uart:
+  - id: han_uart
+    rx_pin: { number: GPIO23, inverted: true }   # avoin kollektori, käänteinen (vahvistettu 22.12.2026)
+    baud_rate: 115200
+    rx_buffer_size: 2048
+
+dsmr:
+  - id: han
+    uart_id: han_uart
+    max_telegram_length: 2000
+
+# ---------- Anturi ----------
+sensor:
+  - platform: dsmr
+    dsmr_id: han
+    power_delivered:          # 1-0:1.7.0
+      name: "Sähkön otto"
+    power_returned:           # 1-0:2.7.0
+      name: "Sähkön syöttö"
+    energy_delivered_lux:     # 1-0:1.8.0
+      name: "Sähköenergia otto"
+    energy_returned_lux:      # 1-0:2.8.0
+      name: "Sähköenergia syöttö"
+    power_delivered_l1:
+      name: "Otto L1"
+    power_delivered_l2:
+      name: "Otto L2"
+    power_delivered_l3:
+      name: "Otto L3"
+    current_l1:
+      name: "Virta L1"
+    current_l2:
+      name: "Virta L2"
+    current_l3:
+      name: "Virta L3"
+    voltage_l1:
+      name: "Jännite L1"
+    voltage_l2:
+      name: "Jännite L2"
+    voltage_l3:
+      name: "Jännite L3"
+
+  - platform: adc
+    id: anturin_jannite
+    pin: GPIO34
+    attenuation: 12db
+    # 33 ms ≈ 30,3 Hz: ei verkkotaajuuden monikerta → 50 Hz:n häiriö ei laskostu hitaaksi aalloksi,
+    # vaan ~10,6 Hz:ksi, jonka 30 näytteen (≈1 s) keskiarvo kumoaa. (17.12.2026: ennen 1 s → ±0,5 °C:n aalto)
+    update_interval: 33ms
+    internal: true
+    filters:
+      - sliding_window_moving_average:
+          window_size: 30
+          send_every: 30
+      - median:
+          window_size: 7
+          send_every: 5
+          send_first_at: 5
+
+  - platform: resistance
+    id: anturin_vastus
+    name: "Anturin vastus"
+    sensor: anturin_jannite
+    configuration: UPSTREAM   # NTC 3,3 V:n puolella, 47 kOhm GND:n puolella
+    resistor: 47kOhm
+    reference_voltage: 3.3V
+    entity_category: diagnostic
+    accuracy_decimals: 0
+
+  - platform: ntc
+    id: lattian_lampo
+    name: "Lattian lämpötila"
+    sensor: anturin_vastus
+    calibration:              # Enston ECO10F-anturin taulukko
+      - 59kOhm -> 20°C
+      - 38kOhm -> 30°C
+      - 25kOhm -> 40°C
+    filters:
+      - filter_out: nan
+      - sliding_window_moving_average:
+          window_size: 3
+          send_every: 1
+
+  - platform: wifi_signal
+    id: wifi_signaali
+    name: "Wi-Fi-signaali"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    id: kaynnissa
+    name: "Käynnissä"
+    entity_category: diagnostic
+
+# ---------- Turvarajat ----------
+binary_sensor:
+  - platform: template
+    id: anturivika
+    name: "Anturivika"
+    device_class: problem
+    trigger_on_initial_state: true   # vika jo käynnistyksessä laukaisee myös
+    lambda: |-
+      float r = id(anturin_vastus).state;
+      if (isnan(r)) return true;
+      return r > ${anturi_r_max} || r < ${anturi_r_min};
+    filters:
+      - delayed_on: 10s       # yksittäinen häiriö ei laukaise
+    on_press:
+      - switch.turn_off: rele
+      - climate.control:
+          id: termostaatti
+          mode: "OFF"
+      - logger.log:
+          level: ERROR
+          format: "Anturivika: rele pois, termostaatti OFF"
+
+  - platform: template
+    id: ylilampo
+    name: "Lattian ylilämpö"
+    device_class: heat
+    trigger_on_initial_state: true
+    lambda: |-
+      float t = id(lattian_lampo).state;
+      return !isnan(t) && t > ${ylilampo};
+    on_press:
+      - switch.turn_off: rele
+      - climate.control:
+          id: termostaatti
+          mode: "OFF"
+      - logger.log:
+          level: ERROR
+          format: "Ylilämpö: rele pois, termostaatti OFF"
+
+  - platform: template
+    name: "Lämmitys päällä"
+    device_class: heat
+    lambda: return id(rele).state;
+
+  # ---------- Napit (maahan, sisäinen ylösveto) ----------
+  # Ensimmäinen painallus pimeänä vain sytyttää valon. Päänäkymässä YLÖS/ALAS säätää tavoitetta 0,5 °C,
+  # OK avaa valikon, TAKAISIN pitkään painettuna sulkee valikon mistä tahansa.
+  - platform: gpio
+    id: nappi_ylos
+    internal: true
+    pin: { number: GPIO32, mode: INPUT_PULLUP, inverted: true }
+    filters:
+      - delayed_on_off: 20ms
+      - autorepeat:
+          - delay: 600ms
+            time_off: 150ms
+            time_on: 150ms
+    on_press:
+      - lambda: |-
+          bool pimea = !id(naytto_paalla);
+          id(herata).execute();
+          if (pimea) return;
+          if (id(valikko).is_active()) { id(valikko).nappi_ylos(); return; }
+          auto call = id(termostaatti).make_call();
+          call.set_target_temperature(std::min(id(termostaatti).target_temperature + 0.5f, ${lattia_max}f));
+          call.perform();
+  - platform: gpio
+    id: nappi_alas
+    internal: true
+    pin: { number: GPIO33, mode: INPUT_PULLUP, inverted: true }
+    filters:
+      - delayed_on_off: 20ms
+      - autorepeat:
+          - delay: 600ms
+            time_off: 150ms
+            time_on: 150ms
+    on_press:
+      - lambda: |-
+          bool pimea = !id(naytto_paalla);
+          id(herata).execute();
+          if (pimea) return;
+          if (id(valikko).is_active()) { id(valikko).nappi_alas(); return; }
+          auto call = id(termostaatti).make_call();
+          call.set_target_temperature(std::max(id(termostaatti).target_temperature - 0.5f, 15.0f));
+          call.perform();
+  - platform: gpio
+    id: nappi_ok
+    internal: true
+    pin: { number: GPIO27, mode: INPUT_PULLUP, inverted: true }
+    filters:
+      - delayed_on_off: 20ms
+    on_press:
+      - lambda: |-
+          bool pimea = !id(naytto_paalla);
+          id(herata).execute();
+          if (pimea) return;
+          if (id(valikko).is_active()) id(valikko).enter(); else id(valikko).show();
+  - platform: gpio
+    id: nappi_takaisin
+    internal: true
+    pin: { number: GPIO13, mode: INPUT_PULLUP, inverted: true }
+    filters:
+      - delayed_on_off: 20ms
+    on_click:
+      - max_length: 600ms
+        then:
+          - lambda: |-
+              bool pimea = !id(naytto_paalla);
+              id(herata).execute();
+              if (pimea) return;
+              if (id(valikko).is_active()) id(valikko).nappi_palaa();
+      - min_length: 600ms
+        max_length: 5s
+        then:
+          - lambda: |-
+              id(herata).execute();
+              id(valikko).hide();
+
+globals:
+  - id: naytto_paalla
+    type: bool
+    initial_value: "true"
+
+# ---------- Rele ----------
+switch:
+  - platform: gpio
+    id: rele
+    pin: GPIO25               # jumpperi High: HIGH = rele vetää
+    restore_mode: ALWAYS_OFF
+    internal: true            # ohjataan vain termostaatista
+
+# ---------- Termostaatti ----------
+climate:
+  - platform: thermostat
+    id: termostaatti
+    name: "Lattialämmitys"
+    sensor: lattian_lampo
+    min_heating_off_time: 300s
+    min_heating_run_time: 300s
+    min_idle_time: 60s
+    heat_deadband: 0.3
+    heat_overrun: 0.3
+    heat_action:
+      - if:
+          condition:
+            and:
+              - binary_sensor.is_off: anturivika
+              - binary_sensor.is_off: ylilampo
+          then:
+            - switch.turn_on: rele
+          else:
+            - switch.turn_off: rele
+    idle_action:
+      - switch.turn_off: rele
+    visual:
+      min_temperature: 15
+      max_temperature: ${lattia_max}
+      temperature_step: 0.5
+    default_preset: Koti
+    on_boot_restore_from: memory
+    preset:
+      - name: Koti
+        default_target_temperature_low: 22
+        mode: HEAT
+      - name: Ylijäämä          # Home Assistant valitsee, kun aurinkoylijäämää on
+        default_target_temperature_low: 26
+        mode: HEAT
+      - name: Poissa
+        default_target_temperature_low: 18
+        mode: HEAT
+
+interval:
+  # Varmistus triggerien lisäksi: vian aikana rele aina pois ja termostaatti OFF
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            or:
+              - binary_sensor.is_on: anturivika
+              - binary_sensor.is_on: ylilampo
+          then:
+            - if:
+                condition:
+                  switch.is_on: rele
+                then:
+                  - switch.turn_off: rele
+            - if:
+                condition:
+                  lambda: 'return id(termostaatti).mode != climate::CLIMATE_MODE_OFF;'
+                then:
+                  - climate.control:
+                      id: termostaatti
+                      mode: "OFF"
+  # Asetusarvo ei voi ylittää ylärajaa (myöskään HA:n kautta).
+  # Korjattu v2:ssa: yhden asetusarvon termostaatti käyttää target_temperaturea, ei _low:ta
+  # (v1:n tarkistus ei siksi koskaan lauennut).
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(termostaatti).target_temperature > ${lattia_max};'
+          then:
+            - climate.control:
+                id: termostaatti
+                target_temperature: ${lattia_max}
+  # LEDit: punainen = rele vetää, vilkkuu vian aikana; vihreä = HA-yhteys, vilkkuu jos vain Wi-Fi.
+  # Kirkkaus numerosta "LED-kirkkaus" (0–100 %), gammakorjattu, jotta pienet arvot ovat oikeasti himmeitä.
+  - interval: 250ms
+    then:
+      - lambda: |-
+          static uint8_t tik = 0;
+          tik++;
+          bool vilkku = (tik / 2) % 2;          // 1 Hz
+          float k = id(led_kirkkaus).state;
+          if (isnan(k)) k = 30;
+          float taso = powf(k / 100.0f, 2.2f);
+          bool vika = id(anturivika).state || id(ylilampo).state;
+          bool pun = vika ? vilkku : id(rele).state;
+          bool vih;
+          if (api::global_api_server != nullptr && api::global_api_server->is_connected()) vih = true;
+          else if (wifi::global_wifi_component->is_connected()) vih = vilkku;
+          else vih = false;
+          id(led_pun).set_level(pun ? taso : 0.0f);
+          id(led_vih).set_level(vih ? taso : 0.0f);
