@@ -8,7 +8,7 @@ Itse rakennettu termostaatti sähköiselle lattialämmitykselle: ESP32, ESPHome,
 |---|---|
 | <img src="kuvat/38_valmis_seinalla.jpg" width="300" alt="Valmis termostaatti seinällä"> | <img src="kuvat/kaytto.webp" width="440" alt="Tavoitteen säätö ja valikon selaus napeilla"> |
 
-Sama tarkempana: [video, 28 s, ei ääntä](kuvat/kaytto.mp4). Nappi herättää näytön lepotilasta, tavoite nousee 26,0 → 26,5 °C, rele kytkeytyy ja punainen LED kirkastuu.
+Sama tarkempana: [lataa video](kuvat/kaytto.mp4?raw=true) (28 s, 2,5 Mt, ei ääntä). Nappi herättää näytön lepotilasta, tavoite nousee 26,0 → 26,5 °C, rele kytkeytyy ja punainen LED kirkastuu.
 
 | Kotelo ja kansi | Avattu pohja |
 |---|---|

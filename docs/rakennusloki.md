@@ -92,4 +92,4 @@ HAN-lukija oli aluksi mykkä. Kun mittarin Data Request -nastaan tuotiin 5 V, sa
 
 <img src="../kuvat/38_valmis_seinalla.jpg" width="48%" alt="Valmis termostaatti seinällä">
 
-Video laitteen käytöstä: [kaytto.mp4](../kuvat/kaytto.mp4)
+[Lataa video laitteen käytöstä](../kuvat/kaytto.mp4?raw=true) (28 s, 2,5 Mt)
